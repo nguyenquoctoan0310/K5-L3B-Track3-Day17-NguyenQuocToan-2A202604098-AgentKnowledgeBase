@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import math
 import time
 from collections import defaultdict
 
@@ -44,8 +45,16 @@ def page_recall(pages: list[str], gold: list[str]) -> float | None:
     """Fraction of gold pages that appear in `pages`. None when there are no gold pages
     (unanswerable questions), so they do not distort the average."""
     # Part 7 — TODO: recall over gold pages, None for empty gold
-    raise NotImplementedError("TODO(Part 7): recall over gold pages, None for empty gold")
 
+    gold_set = set(gold)
+
+    # Unanswerable questions have no gold pages
+    if not gold_set:
+        return None
+
+    retrieved_set = set(pages)
+
+    return len(gold_set & retrieved_set) / len(gold_set)
 
 JUDGE_SYSTEM = """You grade answers about a software SDK against a reference answer.
 Reply with one JSON object: {"score": 0 | 0.5 | 1, "reason": "<one sentence>"}.
@@ -65,8 +74,62 @@ def judge(q: dict, answer: str) -> dict:
     Shortcut without an LLM call: for an unanswerable question, an answer containing ABSTAIN
     scores 1. Clamp anything unexpected to the nearest allowed value."""
     # Part 7 — TODO: abstention shortcut, prompt, parse, clamp
-    raise NotImplementedError("TODO(Part 7): abstention shortcut, prompt, parse, clamp")
 
+    # Step 1: Abstention shortcut
+    if q["type"] == "unanswerable" and ABSTAIN in answer.lower():
+        return {
+            "score": 1.0,
+            "reason": "Correctly abstained from an unanswerable question."
+        }
+
+    # Step 2: Build the judge prompt
+    prompt = f"""
+Question:
+{q["question"]}
+
+Reference answer:
+{q["expected"]}
+
+Candidate answer:
+{answer}
+
+Grade the candidate answer against the reference answer.
+Return one JSON object with score and reason.
+"""
+
+    # Step 3: Call the strong model
+    text = llm.chat(
+        prompt,
+        system=JUDGE_SYSTEM,
+        tier="strong"
+    )
+
+    # Step 4: Parse and validate JSON
+    verdict = llm.parse_json(text, default={})
+
+    if not isinstance(verdict, dict):
+        verdict = {}
+
+    # Step 5: Normalize the score
+    try:
+        score = float(verdict.get("score", 0.0))
+    except (TypeError, ValueError, OverflowError):
+        score = 0.0
+
+    # Reject NaN and infinity
+    if not math.isfinite(score):
+        score = 0.0
+
+    # Round to the nearest allowed score
+    score = min(
+        (0.0, 0.5, 1.0),
+        key=lambda allowed: abs(allowed - score)
+    )
+
+    return {
+        "score": score,
+        "reason": str(verdict.get("reason") or "")
+    }
 
 # --------------------------------------------------------------------------- run
 def run_one(system: str, fn, q: dict) -> dict:
