@@ -174,7 +174,9 @@ def _openai(model: str, system: str, prompt: str, max_tokens: int) -> tuple[str,
     client = OpenAI(base_url=os.getenv("OPENAI_BASE_URL") or None)
     resp = client.chat.completions.create(
         # Newer OpenAI models take max_completion_tokens and reject a custom temperature.
-        model=model, max_completion_tokens=max_tokens,
+        # Reasoning models spend hidden tokens from the same budget, so apply the same floor as
+        # the Anthropic/Bedrock paths; otherwise small caps return an empty message.
+        model=model, max_completion_tokens=max(max_tokens, THINKING_FLOOR),
         messages=[{"role": "system", "content": system}, {"role": "user", "content": prompt}])
     u = resp.usage
     return resp.choices[0].message.content or "", u.prompt_tokens, u.completion_tokens
@@ -235,7 +237,8 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
     cache = _load_cache()
     use_cache = use_cache and os.getenv("LLM_NO_CACHE", "") != "1"
     u = usage()
-    if use_cache and provider != "stub" and key in cache:
+    # An empty cached reply is a failed call (e.g. the budget went to reasoning): call again.
+    if use_cache and provider != "stub" and key in cache and cache[key]["text"].strip():
         row = cache[key]
         u.calls += 1
         u.cached_calls += 1
@@ -265,7 +268,9 @@ def chat(prompt: str, system: str = "You are a helpful assistant.", tier: str = 
     u.output_tokens += tout
     u.by_tier[tier][0] += tin
     u.by_tier[tier][1] += tout
-    if provider != "stub":
+    if not text.strip():
+        print(f"  [llm] empty reply from {model} ({tout} output tokens); not cached")
+    if provider != "stub" and text.strip():
         row = {"key": key, "text": text, "in": tin, "out": tout, "sec": round(sec, 2)}
         with _lock:
             cache[key] = row
