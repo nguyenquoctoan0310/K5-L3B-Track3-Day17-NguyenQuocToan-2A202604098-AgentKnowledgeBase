@@ -85,7 +85,75 @@ def judge(question: str, evidence: dict[str, dict], history: list[dict]) -> dict
     """Ask the fast model for a sufficiency verdict + next action. Always returns a dict with
     keys sufficient (bool), missing (str), action (str), arg (str)."""
     # Part 3 — TODO: build the prompt (question, evidence, previous actions), call llm.chat with
-    raise NotImplementedError("TODO(Part 3): build the prompt (question, evidence, previous actions), call llm.chat with")
+
+    context = _context(evidence)
+
+    slugs = sorted({
+        item["slug"] for item in evidence.values()
+    })
+
+    previous_actions = [
+        {
+            "action": h["action"],
+            "arg": h["arg"]
+        }
+        for h in history
+    ]
+
+    prompt = f"""
+Question:
+{question}
+
+Evidence collected so far:
+{context}
+
+Available page slugs:
+{json.dumps(slugs, ensure_ascii=False)}
+
+Previous actions:
+{json.dumps(previous_actions, ensure_ascii=False)}
+
+Decide whether the evidence is sufficient.
+Never repeat a previous action.
+Return one JSON object only.
+"""
+
+    text = llm.chat(
+        prompt,
+        system=JUDGE_SYSTEM,
+        tier="fast"
+    )
+
+    verdict = llm.parse_json(text, default={})
+
+    if not isinstance(verdict, dict):
+        verdict = {}
+
+    action = verdict.get("action", "answer")
+
+    if not isinstance(action, str) or (
+        action not in TOOLS and action != "answer"
+    ):
+        action = "answer"
+
+    # FIX 1: Normalize sufficient
+    sufficient = verdict.get("sufficient", False)
+
+    if isinstance(sufficient, str):
+        sufficient = sufficient.strip().lower() == "true"
+    else:
+        sufficient = bool(sufficient)
+
+    # If evidence is sufficient, stop retrieval
+    if sufficient:
+        action = "answer"
+
+    return {
+        "sufficient": sufficient,
+        "missing": str(verdict.get("missing", "") or ""),
+        "action": action,
+        "arg": str(verdict.get("arg", "") or "")
+    }
 
 
 def answer(question: str, max_steps: int = 4) -> dict:
@@ -99,8 +167,78 @@ def answer(question: str, max_steps: int = 4) -> dict:
        signal for *selective generation* (you may abstain when it is False).
     """
     # Part 3 — TODO: implement the loop described above
-    raise NotImplementedError("TODO(Part 3): implement the loop described above")
 
+    # Step 1: Initial retrieval
+    evidence = {
+        item["id"]: item
+        for item in tool_search(question)
+    }
+
+    trace = []
+    sufficient = False
+
+    # Step 2: Agentic retrieval loop
+    for _ in range(max_steps):
+
+        verdict = judge(question, evidence, trace)
+        trace.append(verdict)
+
+        sufficient = verdict["sufficient"]
+        action = verdict["action"]
+        arg = verdict["arg"]
+
+        # Stop condition 1: Answer or missing argument
+        if action == "answer" or not arg:
+            break
+
+        # Execute the selected tool
+        results = TOOLS[action](arg)
+
+        # Keep only new evidence
+        new = [
+            item for item in results
+            if item["id"] not in evidence
+        ]
+
+        # FIX 2: Record added evidence IDs
+        verdict["added"] = [
+            item["id"] for item in new
+        ]
+
+        # Stop condition 2: No new evidence
+        if not new:
+            break
+
+        # Update evidence
+        evidence.update({
+            item["id"]: item
+            for item in new
+        })
+
+    else:
+        # Stop condition 3: Step budget exhausted
+        sufficient = False
+
+    # Step 3: Generate the final answer
+    context = _context(evidence)
+    response = generate(question, context)
+
+    # FIX 4: Preserve retrieval order
+    pages = list(dict.fromkeys(
+        item["slug"]
+        for item in evidence.values()
+    ))
+
+    return {
+        "answer": response,
+        "pages": pages,
+        "steps": len(trace),
+        "sufficient": sufficient,
+        "trace": trace,
+
+        # FIX 3: Use the shared token estimator
+        "context_tokens": llm.approx_tokens(context)
+    }
 
 if __name__ == "__main__":
     q = " ".join(sys.argv[1:]) or "Can I use the 3D view together with map mode?"
