@@ -46,8 +46,81 @@ def heading_chunks(page: dict, max_chars: int = 2000) -> list[dict]:
       * Chunk text = breadcrumb + "\\n\\n" + body. Use _chunk() to build the dict.
     """
     # Part 2 — TODO: walk the lines, track the heading path, flush a chunk per section
-    raise NotImplementedError("TODO(Part 2): walk the lines, track the heading path, flush a chunk per section")
+    out = []
+    path = []
+    buf = []
+    in_code = False
 
+    # Step 1: Create a helper function to flush each section
+    def flush():
+        body = "\n".join(buf).strip()
+        buf.clear()
+
+        if not body:
+            return
+
+        # Step 2: Build breadcrumb from the heading stack
+        breadcrumb = " > ".join(
+            [page["title"]] + [t for _, t in path]
+        )
+
+        # Step 4: Split long sections into paragraphs
+        paras = body.split("\n\n")
+        pieces = []
+        piece = ""
+
+        for p in paras:
+            if piece and len(piece) + len(p) + 2 > max_chars:
+                pieces.append(piece)
+                piece = p
+            else:
+                if piece:
+                    piece += "\n\n" + p
+                else:
+                    piece = p
+
+        if piece:
+            pieces.append(piece)
+
+        # Step 3: Include breadcrumb in each chunk's text
+        for piece in pieces:
+            text = breadcrumb + "\n\n" + piece
+            out.append(
+                _chunk(page, len(out), breadcrumb, text)
+            )
+
+    # Walk through Markdown lines
+    for line in page["markdown"].splitlines():
+
+        if _FENCE.match(line):
+            in_code = not in_code
+
+        if not in_code:
+            m = _HEADING.match(line)
+
+            if m:
+                # Flush the previous section
+                flush()
+
+                level = len(m.group(1))
+                title = m.group(2).strip()
+
+                # Remove headings at the same or deeper level
+                while path and path[-1][0] >= level:
+                    path.pop()
+
+                # H1 is already the page title
+                if level != 1:
+                    path.append((level, title))
+
+                continue
+
+        buf.append(line)
+
+    # Flush the final section
+    flush()
+
+    return out
 
 def _chunk(page: dict, i: int, breadcrumb: str, text: str) -> dict:
     return {"id": f"{page['slug']}#{i}", "slug": page["slug"], "title": page["title"],
